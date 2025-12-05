@@ -5,7 +5,7 @@
 # Key dependency: staging/stg_rates depends on raw_rates (ingestion asset)
 # This ensures raw_rates ingestion completes BEFORE dbt pipeline starts.
 
-type: dagster_dbt.DbtProjectComponent
+type: etl_cex.components.incremental_dbt_component.IncrementalDbtProjectComponent
 
 template_vars_module: .template_vars
 attributes:
