@@ -1,4 +1,4 @@
-// CEX Analytics Data Warehouse - ERD Definition
+// CEX Analytics Data Lakehouse - ERD Definition
 // Use DBML to define your database structure
 // Docs: https://dbml.dbdiagram.io/docs
 // 
@@ -28,6 +28,8 @@ Table dim_calendar {
   last_day_of_month date
   is_weekday boolean
   is_weekend boolean
+  
+  Note: 'Date spine from 2020-01-01 to 2030-12-31. Used for time-period aggregations.'
 }
 
 Table dim_users {
@@ -40,6 +42,8 @@ Table dim_users {
   indexes {
     (user_id, report_date) [pk, note: 'Composite PK for daily snapshots']
   }
+  
+  Note: 'Daily user snapshots for Functional Data Engineering. Enables historical KYC lookup.'
 }
 
 // =============================================================================
@@ -57,23 +61,25 @@ Table fct_transactions {
   destination_currency varchar [note: 'e.g., USDT']
   source_amount double
   destination_amount double
-  usd_value double [note: 'USD value from Binance rates']
-  is_crypto_to_crypto boolean
-  is_crypto_to_stable boolean [note: 'Sell order']
-  is_stable_to_crypto boolean [note: 'Buy order']
+  usd_value double [note: 'USD value from Binance hourly rates']
+  is_crypto_to_crypto boolean [note: 'Trade between two crypto assets']
+  is_crypto_to_stable boolean [note: 'Sell order: crypto → stablecoin']
+  is_stable_to_crypto boolean [note: 'Buy order: stablecoin → crypto']
   has_missing_rate boolean [note: 'Data quality flag']
   processed_ts timestamp
   
   indexes {
     (txn_id, report_date) [pk, note: 'Composite PK for partitioning']
   }
+  
+  Note: 'Core fact table with enriched transaction data. Partitioned by report_date.'
 }
 
 // View - not stored, joins fct_transactions with dim_users
 Table fct_transactions_with_kyc {
   txn_id integer
   user_id integer
-  transaction_timestamp timestamp
+  transaction_timestamp timestamp [note: 'Original transaction time']
   transaction_date date
   source_currency varchar
   destination_currency varchar
@@ -83,13 +89,133 @@ Table fct_transactions_with_kyc {
   is_crypto_to_crypto boolean
   is_crypto_to_stable boolean
   is_stable_to_crypto boolean
-  kyc_level_at_transaction integer [note: 'Historical KYC level']
+  kyc_level_at_transaction integer [note: 'Historical KYC level (key field!)']
   user_created_at timestamp
   has_missing_rate boolean
-  user_not_found boolean
+  user_not_found boolean [note: 'TRUE if user snapshot missing']
   report_date date
   
-  Note: 'VIEW - Joins transactions with user KYC at transaction time'
+  Note: 'VIEW - Denormalized transactions with user KYC at transaction time. Key for compliance.'
 }
 
+// =============================================================================
+// AGGREGATE TABLES (Snapshot - fully rebuilt each run)
+// =============================================================================
 
+Table agg_volume_daily {
+  date_key date [pk, ref: > dim_calendar.date_day, note: 'Date of transactions']
+  year integer
+  quarter integer
+  month integer
+  year_month varchar [note: 'YYYY-MM']
+  year_quarter varchar [note: 'YYYY-QN']
+  day_name varchar
+  is_weekend boolean
+  transaction_count integer [note: 'Total transactions']
+  total_volume_usd double [note: 'Total USD volume']
+  avg_transaction_usd double
+  min_transaction_usd double
+  max_transaction_usd double
+  unique_users integer [note: 'Distinct users trading']
+  sell_volume_usd double [note: 'Crypto → Stable volume']
+  buy_volume_usd double [note: 'Stable → Crypto volume']
+  crypto_to_crypto_volume_usd double
+  sell_count integer
+  buy_count integer
+  crypto_to_crypto_count integer
+  processed_ts timestamp
+  
+  Note: 'Daily aggregated trading metrics. Snapshot table.'
+}
+
+Table agg_volume_monthly {
+  year_month varchar [pk, note: 'YYYY-MM']
+  year integer
+  month integer
+  transaction_count integer
+  total_volume_usd double
+  avg_daily_volume_usd double
+  total_user_transactions integer
+  active_days integer [note: 'Days with transactions']
+  sell_volume_usd double
+  buy_volume_usd double
+  crypto_to_crypto_volume_usd double
+  sell_count integer
+  buy_count integer
+  crypto_to_crypto_count integer
+  prev_month_volume_usd double
+  volume_change_usd double [note: 'MoM change in USD']
+  volume_change_pct double [note: 'MoM change %']
+  prev_month_txn_count integer
+  txn_count_change_pct double [note: 'MoM transaction count change %']
+  processed_ts timestamp
+  
+  Note: 'Monthly aggregated volume with MoM comparisons. Snapshot table.'
+}
+
+Table agg_volume_quarterly {
+  year_quarter varchar [pk, note: 'YYYY-QN']
+  year integer
+  quarter integer
+  transaction_count integer
+  total_volume_usd double
+  avg_monthly_volume_usd double
+  total_user_transactions integer
+  active_days integer
+  sell_volume_usd double
+  buy_volume_usd double
+  crypto_to_crypto_volume_usd double
+  sell_count integer
+  buy_count integer
+  crypto_to_crypto_count integer
+  prev_quarter_volume_usd double
+  volume_change_usd double [note: 'QoQ change in USD']
+  volume_change_pct double [note: 'QoQ change %']
+  prev_quarter_txn_count integer
+  txn_count_change_pct double [note: 'QoQ transaction count change %']
+  processed_ts timestamp
+  
+  Note: 'Quarterly aggregated volume with QoQ comparisons. For executive reporting.'
+}
+
+Table agg_user_volume_monthly {
+  user_id integer [ref: > dim_users.user_id, note: 'User identifier']
+  year_month varchar [note: 'YYYY-MM']
+  year integer
+  month integer
+  transaction_count integer [note: 'User transactions in month']
+  total_volume_usd double [note: 'User total USD volume']
+  avg_transaction_usd double
+  min_transaction_usd double
+  max_transaction_usd double
+  active_days integer [note: 'Days user traded']
+  sell_volume_usd double
+  buy_volume_usd double
+  crypto_to_crypto_volume_usd double
+  sell_count integer
+  buy_count integer
+  crypto_to_crypto_count integer
+  first_transaction_date date
+  last_transaction_date date
+  processed_ts timestamp
+  
+  indexes {
+    (user_id, year_month) [pk, note: 'Composite PK']
+  }
+  
+  Note: 'Per-user monthly volume. For user segmentation and cohort analysis.'
+}
+
+// =============================================================================
+// RELATIONSHIPS (Implicit via ref: above)
+// =============================================================================
+// 
+// Star Schema Pattern:
+// - dim_calendar (date_day) ← fct_transactions (date_key)
+// - dim_calendar (date_day) ← agg_volume_daily (date_key)
+// - dim_users (user_id) ← fct_transactions (user_id)
+// - dim_users (user_id) ← agg_user_volume_monthly (user_id)
+//
+// Functional Data Engineering:
+// - fct_transactions joins dim_users on BOTH user_id AND report_date
+// - This enables historical KYC lookup: kyc_level_at_transaction

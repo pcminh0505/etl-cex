@@ -1,14 +1,5 @@
 # dbt Project Design
 
-## Assumption
-
-Data freshness of all tables are T-1 (since we run it daily). Assuming that we're pulling the data from the OLTP database (Postgres or similar for application runtime).
-
-- `transactions` data is newly generated everyday with new `txn_id`. Every row is a transaction and immutable. Every time we read the source, it can have existing and new data, including late-arrival data.
-- `users` source is the snapshot of all current user. Every row is a user and **mutable**, changes will be captured by the `updated_at` column.
-
-USD-rate simplified calculation: Since we're getting the 1h Klines from external source, the estimated quote of a transaction will be trunc to `open_time` hour, using the `close_price` as rate.
-
 ## Analytical use-cases
 
 ### 1. Aggregated trading volume by time period
@@ -36,11 +27,20 @@ Analysis:
 
 Time-travel query is a hard requirement for this analytical purpose. When quering/seeing a transaction in the past, analyst should be able to query the correct `kyc_level` at the time the transaction was made.
 
+## Assumption
+
+Data freshness of all tables are T-1 (since we run it daily). Assuming that we're pulling the data from the OLTP database (Postgres or similar for application runtime).
+
+- `transactions` data is newly generated everyday with new `txn_id`. Every row is a transaction and immutable. Every time we read the source, it can have existing and new data, including late-arrival data.
+- `users` source is the snapshot of all current user. Every row is a user and **mutable**, changes will be captured by the `updated_at` column.
+
+USD-rate simplified calculation: Since we're getting the 1h Klines from external source, the estimated quote of a transaction will be trunc to `open_time` hour, using the `close_price` as rate.
+
 ## Solution Design
 
 ### Minimal acceptable deliverables
 
-2 tables for `transactions` and `users` in the final data mart
+3 tables for the final data mart
 
 - `fct_transactions`: the enriched transactions data (1 row is 1 transaction) with these key columns and relationship:
   - `txn_id`: unique id
@@ -59,17 +59,18 @@ Time-travel query is a hard requirement for this analytical purpose. When querin
 ERD
 ![erd](./etc/erd.png)
 
-Based on the 2 tables, analyst can sufficiently get the information they want.
+Based on the 3 tables, analyst can sufficiently get the information they want. The logic for user's kyc_level can be created in a wrapper view `fct_transactions_with_kyc`
 
 ### Aggregated fact tables
 
 If the use case is for visualization (e.g. PowerBI) that required the computed-ready result if aggregated queries are extremely huge in volume -> Can support output aggregated fact tables
 
-Suggested naming convention for output tables: `agg_volume_<level>_<period>`. Examples:
+Suggested naming convention for output tables: `agg_<leveL>_volume_<period>`. Examples:
 
-- agg_volume_user_daily
-- agg_volume_pair_monthly
-- agg_volume_all_quarterly
+- agg_volume_daily
+- agg_volume_monthly
+- agg_user_volume_monthly
+- agg_volume_quarterly
 
 ### Time-travel `kyc_level`
 
