@@ -1,23 +1,95 @@
-Table orders {
-  id int PK
-  user_id int
-  order_date date
-  status varchar
+// CEX Analytics Data Warehouse - ERD Definition
+// Use DBML to define your database structure
+// Docs: https://dbml.dbdiagram.io/docs
+// 
+// Architecture: Star Schema with Functional Data Engineering pattern
+// - Dimensions: dim_calendar, dim_users (daily snapshots)
+// - Facts: fct_transactions
+// - Aggregates: agg_volume_daily, agg_volume_monthly, agg_volume_quarterly, agg_user_volume_monthly
+
+// =============================================================================
+// DIMENSION TABLES
+// =============================================================================
+
+Table dim_calendar {
+  date_day date [pk, note: 'Calendar date']
+  year integer
+  quarter integer
+  month integer
+  day integer
+  day_of_week integer [note: '0=Sunday, 6=Saturday']
+  week_of_year integer
+  month_name varchar
+  day_name varchar
+  quarter_name varchar [note: 'Q1, Q2, Q3, Q4']
+  year_quarter varchar [note: 'YYYY-QN format']
+  year_month varchar [note: 'YYYY-MM format']
+  first_day_of_month date
+  last_day_of_month date
+  is_weekday boolean
+  is_weekend boolean
 }
 
-Table payments {
-  id int
-  order_id int
-  payment_method int
-  amount int
+Table dim_users {
+  user_id integer [note: 'User identifier']
+  report_date date [note: 'Snapshot date (Functional DE)']
+  kyc_level integer [note: 'KYC level at report_date: 1-4']
+  user_created_at timestamp
+  processed_ts timestamp [note: 'dbt processing timestamp']
+  
+  indexes {
+    (user_id, report_date) [pk, note: 'Composite PK for daily snapshots']
+  }
 }
 
-Table customers {
-  id int PK
-  first_name varchar
-  last_name varchar
+// =============================================================================
+// FACT TABLES
+// =============================================================================
+
+Table fct_transactions {
+  txn_id integer [note: 'Transaction identifier']
+  report_date date [note: 'Partition date = date_key']
+  user_id integer [ref: > dim_users.user_id]
+  status varchar [note: 'Always completed (pre-filtered)']
+  created_at timestamp
+  date_key date [ref: > dim_calendar.date_day, note: 'Transaction date']
+  source_currency varchar [note: 'e.g., BTC, ETH']
+  destination_currency varchar [note: 'e.g., USDT']
+  source_amount double
+  destination_amount double
+  usd_value double [note: 'USD value from Binance rates']
+  is_crypto_to_crypto boolean
+  is_crypto_to_stable boolean [note: 'Sell order']
+  is_stable_to_crypto boolean [note: 'Buy order']
+  has_missing_rate boolean [note: 'Data quality flag']
+  processed_ts timestamp
+  
+  indexes {
+    (txn_id, report_date) [pk, note: 'Composite PK for partitioning']
+  }
 }
 
-Ref: orders.user_id > customers.id
+// View - not stored, joins fct_transactions with dim_users
+Table fct_transactions_with_kyc {
+  txn_id integer
+  user_id integer
+  transaction_timestamp timestamp
+  transaction_date date
+  source_currency varchar
+  destination_currency varchar
+  source_amount double
+  destination_amount double
+  usd_value double
+  is_crypto_to_crypto boolean
+  is_crypto_to_stable boolean
+  is_stable_to_crypto boolean
+  kyc_level_at_transaction integer [note: 'Historical KYC level']
+  user_created_at timestamp
+  has_missing_rate boolean
+  user_not_found boolean
+  report_date date
+  
+  Note: 'VIEW - Joins transactions with user KYC at transaction time'
+}
 
-Ref: payments.order_id > orders.id
+

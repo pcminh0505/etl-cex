@@ -1,0 +1,429 @@
+version: 2
+
+models:
+  # =============================================================================
+  # DIMENSION TABLES
+  # =============================================================================
+  
+  - name: dim_calendar
+    description: |
+      Calendar dimension table with date attributes for time-based analysis.
+      Pre-generated date spine from 2020-01-01 to 2030-12-31.
+      
+      Use for:
+      - Joining with fact tables on date_key
+      - Time-period aggregations (day, week, month, quarter, year)
+      - Business day filtering
+    columns:
+      - name: date_day
+        description: "Primary key - calendar date"
+        data_tests:
+          - unique
+          - not_null
+      - name: year
+        description: "4-digit year (e.g., 2025)"
+      - name: quarter
+        description: "Quarter of year (1-4)"
+      - name: month
+        description: "Month of year (1-12)"
+      - name: day
+        description: "Day of month (1-31)"
+      - name: day_of_week
+        description: "Day of week (0=Sunday, 6=Saturday)"
+      - name: day_of_year
+        description: "Day of year (1-366)"
+      - name: week_of_year
+        description: "Week number of year"
+      - name: iso_day_of_week
+        description: "ISO day of week (1=Monday, 7=Sunday)"
+      - name: month_name
+        description: "Full month name (e.g., January)"
+      - name: month_name_short
+        description: "Abbreviated month name (e.g., Jan)"
+      - name: day_name
+        description: "Full day name (e.g., Monday)"
+      - name: day_name_short
+        description: "Abbreviated day name (e.g., Mon)"
+      - name: quarter_name
+        description: "Quarter label (Q1, Q2, Q3, Q4)"
+      - name: year_quarter
+        description: "Year-quarter string (e.g., 2025-Q1)"
+      - name: year_month
+        description: "Year-month string (e.g., 2025-05)"
+      - name: first_day_of_month
+        description: "First day of the month"
+      - name: last_day_of_month
+        description: "Last day of the month"
+      - name: first_day_of_quarter
+        description: "First day of the quarter"
+      - name: first_day_of_year
+        description: "First day of the year"
+      - name: is_weekday
+        description: "TRUE if Monday-Friday"
+      - name: is_weekend
+        description: "TRUE if Saturday or Sunday"
+      - name: is_first_day_of_month
+        description: "TRUE if first day of month"
+      - name: is_last_day_of_month
+        description: "TRUE if last day of month"
+
+  - name: dim_users
+    description: |
+      User dimension table with daily snapshots following Functional Data Engineering.
+      
+      Each record represents a user's state at a specific report_date.
+      This enables historical analysis of user attributes (e.g., KYC level at transaction time).
+      
+      Partitioned by report_date for efficient incremental updates.
+    columns:
+      - name: user_id
+        description: "Unique user identifier"
+        data_tests:
+          - not_null
+      - name: kyc_level
+        description: |
+          User's KYC verification level at the report_date:
+          - 1: Basic verification
+          - 2: Standard verification
+          - 3: Enhanced verification
+          - 4: Full verification
+        data_tests:
+          - not_null
+      - name: user_created_at
+        description: "When the user account was originally created"
+      - name: report_date
+        description: |
+          Snapshot date from orchestrator (Dagster).
+          Part of composite primary key: (user_id, report_date)
+        data_tests:
+          - not_null
+      - name: processed_ts
+        description: "Timestamp when this record was processed by dbt"
+
+  # =============================================================================
+  # FACT TABLES
+  # =============================================================================
+  
+  - name: fct_transactions
+    description: |
+      Core fact table for completed cryptocurrency transactions.
+      
+      Contains:
+      - Transaction details (currencies, amounts)
+      - USD value calculated from Binance hourly rates
+      - Transaction type classification flags
+      
+      Partitioned by report_date for Functional Data Engineering pattern.
+    columns:
+      - name: txn_id
+        description: "Unique transaction identifier"
+        data_tests:
+          - not_null
+      - name: user_id
+        description: "Foreign key to dim_users"
+        data_tests:
+          - not_null
+      - name: status
+        description: "Transaction status - always 'completed' (pre-filtered)"
+      - name: created_at
+        description: "Transaction timestamp in UTC"
+      - name: date_key
+        description: "Transaction date - foreign key to dim_calendar"
+      - name: source_currency
+        description: "Currency being converted from (e.g., BTC, ETH)"
+      - name: destination_currency
+        description: "Currency being converted to (e.g., USDT)"
+      - name: source_amount
+        description: "Amount of source currency traded"
+      - name: destination_amount
+        description: "Amount of destination currency received"
+      - name: usd_value
+        description: |
+          Transaction value in USD, calculated as:
+          COALESCE(source_amount * source_rate, destination_amount * dest_rate)
+      - name: is_crypto_to_crypto
+        description: "TRUE if trading between two non-stablecoin crypto assets"
+      - name: is_crypto_to_stable
+        description: "TRUE if selling crypto for stablecoin (sell order)"
+      - name: is_stable_to_crypto
+        description: "TRUE if buying crypto with stablecoin (buy order)"
+      - name: has_missing_rate
+        description: "TRUE if USD value calculation failed due to missing rate"
+      - name: report_date
+        description: "Partition date - equals date_key for transactions"
+        data_tests:
+          - not_null
+      - name: processed_ts
+        description: "Timestamp when this record was processed by dbt"
+
+  - name: fct_transactions_with_kyc
+    description: |
+      Denormalized view joining transactions with user KYC level AT TRANSACTION TIME.
+      
+      Key Design (Functional Data Engineering):
+      Joins on report_date to get historical user state, not current state.
+      
+      Example:
+      - User was KYC Level 1 in May 2025
+      - User upgraded to Level 3 in August 2025
+      - May transactions correctly show kyc_level_at_transaction = 1
+      
+      Materialization: VIEW (no storage, always fresh)
+    columns:
+      - name: txn_id
+        description: "Unique transaction identifier"
+      - name: user_id
+        description: "User who made the transaction"
+      - name: transaction_timestamp
+        description: "Transaction creation time in UTC"
+      - name: transaction_date
+        description: "Transaction date (truncated to day)"
+      - name: source_currency
+        description: "Currency being converted from"
+      - name: destination_currency
+        description: "Currency being converted to"
+      - name: source_amount
+        description: "Amount of source currency"
+      - name: destination_amount
+        description: "Amount of destination currency"
+      - name: usd_value
+        description: "Transaction value in USD"
+      - name: is_crypto_to_crypto
+        description: "TRUE if crypto-to-crypto trade"
+      - name: is_crypto_to_stable
+        description: "TRUE if sell order (crypto to stable)"
+      - name: is_stable_to_crypto
+        description: "TRUE if buy order (stable to crypto)"
+      - name: kyc_level_at_transaction
+        description: |
+          **KEY FIELD**: User's KYC level at the time of this transaction.
+          NOT the user's current KYC level.
+      - name: user_created_at
+        description: "When the user account was created"
+      - name: has_missing_rate
+        description: "TRUE if USD value calculation failed"
+      - name: user_not_found
+        description: "TRUE if user snapshot missing for this date"
+      - name: report_date
+        description: "Partition date"
+
+  # =============================================================================
+  # AGGREGATE TABLES (Snapshot - fully rebuilt each run)
+  # =============================================================================
+  
+  - name: agg_volume_daily
+    description: |
+      Daily trading volume aggregations.
+      
+      Includes:
+      - Total USD volume and transaction counts
+      - Volume breakdown by transaction type
+      - Unique user counts
+      - Calendar attributes from dim_calendar
+      
+      Materialization: TABLE (Snapshot - fully rebuilt each run)
+    columns:
+      - name: date_key
+        description: "Date of transactions"
+        data_tests:
+          - unique
+          - not_null
+      - name: year
+        description: "Year from calendar"
+      - name: quarter
+        description: "Quarter from calendar"
+      - name: month
+        description: "Month from calendar"
+      - name: year_month
+        description: "Year-month string (YYYY-MM)"
+      - name: year_quarter
+        description: "Year-quarter string (YYYY-QN)"
+      - name: day_name
+        description: "Day of week name"
+      - name: is_weekend
+        description: "TRUE if Saturday or Sunday"
+      - name: transaction_count
+        description: "Total number of transactions"
+      - name: total_volume_usd
+        description: "Total trading volume in USD"
+      - name: avg_transaction_usd
+        description: "Average transaction size in USD"
+      - name: min_transaction_usd
+        description: "Smallest transaction in USD"
+      - name: max_transaction_usd
+        description: "Largest transaction in USD"
+      - name: unique_users
+        description: "Count of unique users trading"
+      - name: sell_volume_usd
+        description: "Volume from crypto-to-stable (sell) transactions"
+      - name: buy_volume_usd
+        description: "Volume from stable-to-crypto (buy) transactions"
+      - name: crypto_to_crypto_volume_usd
+        description: "Volume from crypto-to-crypto transactions"
+      - name: sell_count
+        description: "Count of sell transactions"
+      - name: buy_count
+        description: "Count of buy transactions"
+      - name: crypto_to_crypto_count
+        description: "Count of crypto-to-crypto transactions"
+      - name: processed_ts
+        description: "Timestamp when this record was processed by dbt"
+
+  - name: agg_volume_monthly
+    description: |
+      Monthly trading volume aggregations with month-over-month comparisons.
+      Aggregated from agg_volume_daily for efficiency.
+      
+      Materialization: TABLE (Snapshot - fully rebuilt each run)
+    columns:
+      - name: year_month
+        description: "Year-month string (YYYY-MM)"
+        data_tests:
+          - unique
+          - not_null
+      - name: year
+        description: "Year"
+      - name: month
+        description: "Month number (1-12)"
+      - name: transaction_count
+        description: "Total transactions in month"
+      - name: total_volume_usd
+        description: "Total USD volume in month"
+      - name: avg_daily_volume_usd
+        description: "Average daily volume in the month"
+      - name: total_user_transactions
+        description: "Sum of daily unique user counts (not distinct)"
+      - name: active_days
+        description: "Number of days with transactions"
+      - name: sell_volume_usd
+        description: "Total sell volume in month"
+      - name: buy_volume_usd
+        description: "Total buy volume in month"
+      - name: crypto_to_crypto_volume_usd
+        description: "Total crypto-to-crypto volume in month"
+      - name: sell_count
+        description: "Count of sell transactions"
+      - name: buy_count
+        description: "Count of buy transactions"
+      - name: crypto_to_crypto_count
+        description: "Count of crypto-to-crypto transactions"
+      - name: prev_month_volume_usd
+        description: "Previous month's total volume"
+      - name: volume_change_usd
+        description: "Month-over-month volume change in USD"
+      - name: volume_change_pct
+        description: "Month-over-month volume change percentage"
+      - name: prev_month_txn_count
+        description: "Previous month's transaction count"
+      - name: txn_count_change_pct
+        description: "Month-over-month transaction count change %"
+      - name: processed_ts
+        description: "Timestamp when this record was processed by dbt"
+
+  - name: agg_volume_quarterly
+    description: |
+      Quarterly trading volume aggregations with quarter-over-quarter comparisons.
+      Aggregated from agg_volume_monthly for executive reporting.
+      
+      Materialization: TABLE (Snapshot - fully rebuilt each run)
+    columns:
+      - name: year_quarter
+        description: "Year-quarter string (YYYY-QN)"
+        data_tests:
+          - unique
+          - not_null
+      - name: year
+        description: "Year"
+      - name: quarter
+        description: "Quarter number (1-4)"
+      - name: transaction_count
+        description: "Total transactions in quarter"
+      - name: total_volume_usd
+        description: "Total USD volume in quarter"
+      - name: avg_monthly_volume_usd
+        description: "Average monthly volume in the quarter"
+      - name: total_user_transactions
+        description: "Sum of monthly user transaction counts"
+      - name: active_days
+        description: "Number of days with transactions in quarter"
+      - name: sell_volume_usd
+        description: "Total sell volume in quarter"
+      - name: buy_volume_usd
+        description: "Total buy volume in quarter"
+      - name: crypto_to_crypto_volume_usd
+        description: "Total crypto-to-crypto volume in quarter"
+      - name: sell_count
+        description: "Count of sell transactions"
+      - name: buy_count
+        description: "Count of buy transactions"
+      - name: crypto_to_crypto_count
+        description: "Count of crypto-to-crypto transactions"
+      - name: prev_quarter_volume_usd
+        description: "Previous quarter's total volume"
+      - name: volume_change_usd
+        description: "Quarter-over-quarter volume change in USD"
+      - name: volume_change_pct
+        description: "Quarter-over-quarter volume change percentage"
+      - name: prev_quarter_txn_count
+        description: "Previous quarter's transaction count"
+      - name: txn_count_change_pct
+        description: "Quarter-over-quarter transaction count change %"
+      - name: processed_ts
+        description: "Timestamp when this record was processed by dbt"
+
+  - name: agg_user_volume_monthly
+    description: |
+      Monthly trading volume aggregated by user.
+      
+      Use cases:
+      - User segmentation by trading activity
+      - High-value user identification
+      - Cohort analysis
+      - User-level KPIs and reporting
+      
+      Includes user's KYC level at transaction time for segmentation.
+      
+      Materialization: TABLE (Snapshot - fully rebuilt each run)
+    columns:
+      - name: user_id
+        description: "User identifier"
+        data_tests:
+          - not_null
+      - name: year_month
+        description: "Year-month string (YYYY-MM)"
+        data_tests:
+          - not_null
+      - name: year
+        description: "Year"
+      - name: month
+        description: "Month number (1-12)"
+      - name: transaction_count
+        description: "User's transaction count for the month"
+      - name: total_volume_usd
+        description: "User's total trading volume in USD"
+      - name: avg_transaction_usd
+        description: "User's average transaction size"
+      - name: min_transaction_usd
+        description: "User's smallest transaction"
+      - name: max_transaction_usd
+        description: "User's largest transaction"
+      - name: active_days
+        description: "Number of days user traded in the month"
+      - name: sell_volume_usd
+        description: "User's sell volume"
+      - name: buy_volume_usd
+        description: "User's buy volume"
+      - name: crypto_to_crypto_volume_usd
+        description: "User's crypto-to-crypto volume"
+      - name: sell_count
+        description: "Count of user's sell transactions"
+      - name: buy_count
+        description: "Count of user's buy transactions"
+      - name: crypto_to_crypto_count
+        description: "Count of user's crypto-to-crypto transactions"
+      - name: first_transaction_date
+        description: "User's first transaction date in month"
+      - name: last_transaction_date
+        description: "User's last transaction date in month"
+      - name: processed_ts
+        description: "Timestamp when this record was processed by dbt"

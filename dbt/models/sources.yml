@@ -1,0 +1,20 @@
+version: 2
+
+sources:
+  - name: raw
+    description: "Mock static files as data source"
+    tables:
+      - name: kline_rates
+        description: "Hourly USDT rates from Binance, loaded from parquet files"
+        meta:
+          external_location: "read_parquet('../output/raw_rates/klines_latest.parquet')"
+
+      - name: users
+        description: "Users data with kyc level"
+        meta:
+          external_location: "read_csv('../data/users.csv', header=true)"
+
+      - name: transactions
+        description: "Transactions data"
+        meta:
+          external_location: "read_csv('../data/transactions.csv', header=true, nullstr='null')" # Important: handle edge case with null string in csv

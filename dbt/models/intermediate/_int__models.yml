@@ -1,0 +1,81 @@
+version: 2
+
+models:
+  - name: int_users_snapshot
+    description: |
+      Ephemeral intermediate model that prepares user data for downstream models.
+      Renames columns for consistency and selects only needed attributes.
+      
+      Materialization: EPHEMERAL (compiles as CTE, no storage)
+    columns:
+      - name: user_id
+        description: "Unique user identifier"
+        data_tests:
+          - not_null
+      - name: kyc_level
+        description: "User's current KYC verification level (1-4)"
+        data_tests:
+          - not_null
+      - name: user_created_at
+        description: "When the user account was created (renamed from created_at)"
+
+  - name: int_transactions_enriched
+    description: |
+      Ephemeral intermediate model that enriches transactions with USD values.
+      
+      Joins completed transactions with hourly market rates from Binance to:
+      1. Calculate USD equivalent value for each transaction
+      2. Classify transaction types (crypto-to-crypto, buy, sell)
+      
+      Rate Matching Logic:
+      - Matches transaction timestamp to hourly rate bucket
+      - Uses CLOSE price of the matching hour
+      - Priority: source_currency rate first, then destination_currency rate
+      
+      Materialization: EPHEMERAL (compiles as CTE, no storage)
+    columns:
+      - name: txn_id
+        description: "Unique transaction identifier"
+        data_tests:
+          - not_null
+      - name: user_id
+        description: "User who made the transaction"
+        data_tests:
+          - not_null
+      - name: status
+        description: "Transaction status - always 'completed' (pre-filtered)"
+      - name: created_at
+        description: "Transaction creation timestamp in UTC"
+      - name: date_key
+        description: "Transaction date (day truncated) - used for calendar/partition joins"
+      - name: source_currency
+        description: "Currency being converted from (e.g., BTC, ETH)"
+      - name: source_amount
+        description: "Amount of source currency in the transaction"
+      - name: destination_currency
+        description: "Currency being converted to (e.g., USDT)"
+      - name: destination_amount
+        description: "Amount of destination currency received"
+      - name: usd_value
+        description: |
+          Transaction value in USD calculated as:
+          COALESCE(source_amount * source_rate, destination_amount * destination_rate)
+          
+          Returns NULL if no rate available for either currency.
+      - name: is_crypto_to_crypto
+        description: |
+          TRUE if both source and destination are non-stablecoin crypto assets.
+          Excludes stablecoins: USDT, USDC, BUSD, DAI, TUSD
+          Excludes fiat: VND, NGN, USD, EUR, GBP
+      - name: is_crypto_to_stable
+        description: |
+          TRUE if selling crypto for stablecoin (sell order).
+          Source is crypto, destination is stablecoin (USDT, USDC, etc.)
+      - name: is_stable_to_crypto
+        description: |
+          TRUE if buying crypto with stablecoin (buy order).
+          Source is stablecoin, destination is non-stablecoin crypto.
+      - name: has_missing_rate
+        description: |
+          TRUE if USD value could not be calculated due to missing market rate.
+          This is a data quality flag for monitoring.

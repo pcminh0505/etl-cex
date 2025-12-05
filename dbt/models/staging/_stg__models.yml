@@ -1,0 +1,104 @@
+version: 2
+
+models:
+  - name: stg_transactions
+    description: |
+      Staging model for transactions.
+      Cleans and type-casts raw transaction data from source CSV.
+      Extracts date_key from created_at for calendar joins.
+    columns:
+      - name: txn_id
+        description: "Unique transaction identifier (primary key)"
+        data_tests:
+          - unique
+          - not_null
+      - name: user_id
+        description: "Foreign key to users table - identifies who made the transaction"
+        data_tests:
+          - not_null
+      - name: status
+        description: |
+          Transaction status:
+          - completed: Successfully processed
+          - cancelled: User-initiated cancellation
+          - cancelled_by_system: System-initiated cancellation
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: ['completed', 'cancelled', 'cancelled_by_system']
+      - name: source_currency
+        description: "Currency being converted from (uppercase, e.g., BTC, ETH, USDT)"
+        data_tests:
+          - not_null
+      - name: destination_currency
+        description: "Currency being converted to (uppercase, e.g., USDT, BTC)"
+        data_tests:
+          - not_null
+      - name: source_amount
+        description: "Amount of source currency being traded (DOUBLE precision)"
+      - name: destination_amount
+        description: "Amount of destination currency received (null if cancelled)"
+      - name: created_at
+        description: "Transaction creation timestamp in UTC timezone"
+        data_tests:
+          - not_null
+      - name: date_key
+        description: "Transaction date truncated to day - used as foreign key to dim_calendar"
+
+  - name: stg_users
+    description: |
+      Staging model for users.
+      Cleans and type-casts raw user data from source CSV.
+      Contains current user state including KYC verification level.
+    columns:
+      - name: user_id
+        description: "Unique user identifier (primary key)"
+        data_tests:
+          - unique
+          - not_null
+      - name: kyc_level
+        description: |
+          User's KYC (Know Your Customer) verification level:
+          - 1: Basic verification
+          - 2: Standard verification
+          - 3: Enhanced verification
+          - 4: Full verification
+        data_tests:
+          - not_null
+          - accepted_values:
+              values: [1, 2, 3, 4]
+      - name: created_at
+        description: "User account creation timestamp in UTC"
+        data_tests:
+          - not_null
+      - name: updated_at
+        description: "Last profile update timestamp - important for tracking KYC changes"
+        data_tests:
+          - not_null
+
+  - name: stg_rates
+    description: |
+      Staging model for market rates.
+      Contains hourly USDT rates from Binance API klines endpoint.
+      Used for converting crypto amounts to USD equivalent.
+    columns:
+      - name: symbol
+        description: "Trading pair symbol (e.g., BTCUSDT, ETHUSDT)"
+        data_tests:
+          - not_null
+      - name: base_currency
+        description: "Base currency of the trading pair (e.g., BTC, ETH)"
+        data_tests:
+          - not_null
+      - name: quote_currency
+        description: "Quote currency - always USDT for our use case"
+        data_tests:
+          - not_null
+      - name: open_time
+        description: "Kline/candlestick open timestamp - start of the 1-hour period"
+        data_tests:
+          - not_null
+      - name: close_price
+        description: "Closing price of the hour - used for USD valuation"
+        data_tests:
+          - not_null

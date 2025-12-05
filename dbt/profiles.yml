@@ -1,7 +1,9 @@
-jaffle_shop:
+cex_analytics:
   target: dev
   outputs:
     dev:
       type: duckdb
-      path: ~/tutorial.duckdb
-      threads: 24
+      path: "{{ env_var('DBT_DUCKDB_PATH', 'cex_analytics.duckdb') }}"
+      threads: 4
+      extensions:
+        - parquet

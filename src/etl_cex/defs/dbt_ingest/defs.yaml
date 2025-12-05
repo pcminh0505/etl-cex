@@ -1,9 +1,15 @@
+# dbt Project Component for CEX Analytics
+#
+# Integrates the dbt project with Dagster, creating assets for each model.
+# 
+# Key dependency: staging/stg_rates depends on raw_rates (ingestion asset)
+# This ensures raw_rates ingestion completes BEFORE dbt pipeline starts.
+
 type: dagster_dbt.DbtProjectComponent
 
 template_vars_module: .template_vars
 attributes:
-  project: '{{ context.project_root }}/dbt'
-  select: "customers"
+  project: "{{ context.project_root }}/dbt"
   translation:
     group_name: dbt_models
     description: "Transforms data using dbt model {{ node.name }}"
@@ -11,9 +17,10 @@ attributes:
     - build
     - --vars:
       start_date: "{{ partition_time_window.start.strftime('%Y-%m-%d') }}"
-      end_date: "{{ partition_time_window.end.strftime('%Y-%m-%d') }}"
+      end_date: "{{ partition_time_window.end.strftime('%Y-%m-%d') }}" # Use end_date as report_date in daily incremental run
 post_processing:
   assets:
+    # Apply daily partitions to all dbt assets
     - target: "*"
       attributes:
         partitions_def: "{{ daily_partitions_def }}"
